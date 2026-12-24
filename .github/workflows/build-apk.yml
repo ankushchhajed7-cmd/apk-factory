@@ -1214,10 +1214,10 @@ jobs:
               }
           
               @Override
-              protected void onResume() { super.onResume(); startSteps(); }
+              protected void onResume() { super.onResume(); startSteps(); try { if (web != null) runJs("window.onAnvResume&&window.onAnvResume()"); } catch (Exception ignored) { } }
           
               @Override
-              protected void onPause() { stopSteps(); super.onPause(); }
+              protected void onPause() { stopSteps(); try { if (web != null) runJs("window.onAnvPause&&window.onAnvPause()"); } catch (Exception ignored) { } super.onPause(); }
           
               private void onStepRaw(long raw) {
                   SharedPreferences sp = getSharedPreferences("anvsteps", MODE_PRIVATE);
