@@ -311,6 +311,9 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
               <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
 
@@ -347,6 +350,16 @@ jobs:
                       android:name=".GpsService"
                       android:exported="false"
                       android:foregroundServiceType="location" />
+
+                  <receiver
+                      android:name=".BackupAlarm"
+                      android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                          <action android:name="com.anv.webapk.AUTO_BACKUP" />
+                      </intent-filter>
+                  </receiver>
               </application>
           </manifest>
           EOF
@@ -828,6 +841,7 @@ jobs:
                   web.addJavascriptInterface(new GeoIf(), "ANVGeo");
                   web.addJavascriptInterface(new AlertIf(), "ANVAlert");
                   web.addJavascriptInterface(new ContactsIf(), "ANVContacts");
+                  web.addJavascriptInterface(new BackupIf(), "ANVBackup");
 
                   web.setWebViewClient(new WebViewClient() {
                       @Override
@@ -1524,6 +1538,35 @@ jobs:
 
               private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_SHORT).show(); }
 
+              /* ANVBackup: page ka backup JSON rakho, har raat 12 baje Download/<folder> me file (BackupAlarm) */
+              public class BackupIf {
+                  @JavascriptInterface
+                  public boolean available() { return true; }
+
+                  @JavascriptInterface
+                  public boolean store(final String folder, final String prefix, final int keep, final String json) {
+                      try { BackupAlarm.store(getApplicationContext(), folder, prefix, keep, json); return true; }
+                      catch (Exception e) { return false; }
+                  }
+
+                  @JavascriptInterface
+                  public String saveNow() {
+                      try { return BackupAlarm.writeNow(getApplicationContext()); } catch (Exception e) { return ""; }
+                  }
+
+                  @JavascriptInterface
+                  public void off() { BackupAlarm.off(getApplicationContext()); }
+
+                  @JavascriptInterface
+                  public String last() { return BackupAlarm.prefs(getApplicationContext()).getString("last", ""); }
+
+                  @JavascriptInterface
+                  public String lastFile() { return BackupAlarm.prefs(getApplicationContext()).getString("lastName", ""); }
+
+                  @JavascriptInterface
+                  public String error() { return BackupAlarm.prefs(getApplicationContext()).getString("err", ""); }
+              }
+
               /* ANVContacts: phone ki contact list kholo, ek naam + number wapas page ko (window.onAnvContact) */
               public class ContactsIf {
                   @JavascriptInterface
@@ -1755,6 +1798,204 @@ jobs:
 
               @Override
               public IBinder onBind(Intent intent) { return null; }
+          }
+          EOF
+          cat > android/app/src/main/java/com/anv/webapk/BackupAlarm.java << 'EOF'
+          package com.anv.webapk;
+
+          /* ANVBackup: page apna backup JSON deta hai (ANVBackup.store), aur har raat 12 baje
+             (app band ho tab bhi) ye receiver use Download/<folder>/<prefix>-YYYY-MM-DD.json me
+             save karta hai. Sirf aakhri <keep> files rakhta hai. Phone restart ke baad alarm wapas lagta hai. */
+
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.ContentResolver;
+          import android.content.ContentUris;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Calendar;
+          import java.util.Collections;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+
+          public class BackupAlarm extends BroadcastReceiver {
+              static final String ACT = "com.anv.webapk.AUTO_BACKUP";
+              static final String PREF = "anv_backup";
+
+              static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREF, Context.MODE_PRIVATE); }
+              static File latest(Context c) { return new File(c.getFilesDir(), "anv_backup_latest.json"); }
+
+              static String clean(String s, String def) {
+                  if (s == null) return def;
+                  String t = s.replaceAll("[^A-Za-z0-9_\\-]", "");
+                  if (t.length() == 0) return def;
+                  return t.length() > 40 ? t.substring(0, 40) : t;
+              }
+
+              /* page ka naya data: internal file me rakho, alarm lagao */
+              static synchronized void store(Context c, String folder, String prefix, int keep, String json) throws Exception {
+                  File tmp = new File(c.getFilesDir(), "anv_backup_latest.tmp");
+                  FileOutputStream fo = new FileOutputStream(tmp);
+                  fo.write(json.getBytes("UTF-8"));
+                  fo.close();
+                  if (!tmp.renameTo(latest(c))) { latest(c).delete(); tmp.renameTo(latest(c)); }
+                  prefs(c).edit().putBoolean("on", true)
+                          .putString("folder", clean(folder, "AppBackup"))
+                          .putString("prefix", clean(prefix, "backup"))
+                          .putInt("keep", Math.max(1, Math.min(60, keep))).apply();
+                  schedule(c);
+              }
+
+              static void off(Context c) {
+                  prefs(c).edit().putBoolean("on", false).apply();
+                  try {
+                      AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                      if (am != null) am.cancel(pi(c));
+                  } catch (Exception ignored) { }
+              }
+
+              static PendingIntent pi(Context c) {
+                  Intent i = new Intent(c, BackupAlarm.class).setAction(ACT);
+                  int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= 23) fl |= PendingIntent.FLAG_IMMUTABLE;
+                  return PendingIntent.getBroadcast(c, 4711, i, fl);
+              }
+
+              static long nextMidnight() {
+                  Calendar k = Calendar.getInstance();
+                  k.add(Calendar.DAY_OF_YEAR, 1);
+                  k.set(Calendar.HOUR_OF_DAY, 0);
+                  k.set(Calendar.MINUTE, 0);
+                  k.set(Calendar.SECOND, 5);
+                  k.set(Calendar.MILLISECOND, 0);
+                  return k.getTimeInMillis();
+              }
+
+              static void schedule(Context c) {
+                  try {
+                      if (!prefs(c).getBoolean("on", false)) return;
+                      AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                      if (am == null) return;
+                      long t = nextMidnight();
+                      PendingIntent p = pi(c);
+                      boolean exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
+                      if (Build.VERSION.SDK_INT >= 23) {
+                          if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, p);
+                          else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, p);
+                      } else if (Build.VERSION.SDK_INT >= 19) am.setExact(AlarmManager.RTC_WAKEUP, t, p);
+                      else am.set(AlarmManager.RTC_WAKEUP, t, p);
+                      prefs(c).edit().putLong("next", t).apply();
+                  } catch (Exception ignored) { }
+              }
+
+              static byte[] readAll(File f) throws Exception {
+                  FileInputStream in = new FileInputStream(f);
+                  byte[] b = new byte[(int) f.length()];
+                  int o = 0, n;
+                  while (o < b.length && (n = in.read(b, o, b.length - o)) > 0) o += n;
+                  in.close();
+                  return b;
+              }
+
+              /* aaj ki backup file Download/<folder> me likho; file ka naam wapas */
+              static synchronized String writeNow(Context c) throws Exception {
+                  SharedPreferences sp = prefs(c);
+                  File src = latest(c);
+                  if (!src.exists()) throw new Exception("no data");
+                  byte[] data = readAll(src);
+                  String folder = sp.getString("folder", "AppBackup");
+                  String prefix = sp.getString("prefix", "backup");
+                  int keep = sp.getInt("keep", 7);
+                  String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+                  String name = prefix + "-" + day + ".json";
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      ContentResolver cr = c.getContentResolver();
+                      Uri col = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                      String rel = Environment.DIRECTORY_DOWNLOADS + "/" + folder + "/";
+                      List<String> names = new ArrayList<>();
+                      List<Long> ids = new ArrayList<>();
+                      Cursor q = cr.query(col, new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME},
+                              MediaStore.MediaColumns.RELATIVE_PATH + "=?", new String[]{rel}, null);
+                      if (q != null) {
+                          while (q.moveToNext()) { ids.add(q.getLong(0)); names.add(q.getString(1)); }
+                          q.close();
+                      }
+                      for (int i = 0; i < names.size(); i++)
+                          if (name.equals(names.get(i))) { cr.delete(ContentUris.withAppendedId(col, ids.get(i)), null, null); names.set(i, null); }
+                      ContentValues cv = new ContentValues();
+                      cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                      cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                      cv.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+                      cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                      Uri u = cr.insert(col, cv);
+                      if (u == null) throw new Exception("insert fail");
+                      OutputStream os = cr.openOutputStream(u);
+                      os.write(data);
+                      os.close();
+                      cv.clear();
+                      cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                      cr.update(u, cv, null, null);
+                      /* purani files: sirf apne prefix wali, naam me date hai to sort se purani pehle */
+                      List<String> mine = new ArrayList<>();
+                      for (String s : names) if (s != null && s.startsWith(prefix + "-") && s.endsWith(".json")) mine.add(s);
+                      Collections.sort(mine);
+                      int extra = mine.size() + 1 - keep;
+                      for (int i = 0; i < extra && i < mine.size(); i++) {
+                          int at = names.indexOf(mine.get(i));
+                          if (at >= 0) cr.delete(ContentUris.withAppendedId(col, ids.get(at)), null, null);
+                      }
+                  } else {
+                      File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), folder);
+                      if (!dir.exists()) dir.mkdirs();
+                      FileOutputStream fo = new FileOutputStream(new File(dir, name));
+                      fo.write(data);
+                      fo.close();
+                      String[] all = dir.list();
+                      if (all != null) {
+                          List<String> mine = new ArrayList<>();
+                          for (String s : all) if (s.startsWith(prefix + "-") && s.endsWith(".json")) mine.add(s);
+                          Collections.sort(mine);
+                          for (int i = 0; i < mine.size() - keep; i++) new File(dir, mine.get(i)).delete();
+                      }
+                  }
+                  sp.edit().putString("last", day + " " + new SimpleDateFormat("HH:mm", Locale.US).format(new Date()))
+                          .putString("lastName", "Download/" + folder + "/" + name).apply();
+                  return name;
+              }
+
+              @Override
+              public void onReceive(final Context c, Intent in) {
+                  String a = in == null ? null : in.getAction();
+                  if (ACT.equals(a)) {
+                      final PendingResult pr = goAsync();
+                      new Thread(new Runnable() {
+                          @Override public void run() {
+                              try { writeNow(c); } catch (Exception e) { prefs(c).edit().putString("err", String.valueOf(e.getMessage())).apply(); }
+                              schedule(c);
+                              try { pr.finish(); } catch (Exception ignored) { }
+                          }
+                      }).start();
+                  } else {
+                      schedule(c);   /* phone restart / app update ke baad alarm wapas */
+                  }
+              }
           }
           EOF
 
