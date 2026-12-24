@@ -361,6 +361,11 @@ jobs:
                       </intent-filter>
                   </receiver>
               </application>
+
+              <queries>
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.whatsapp.w4b" />
+              </queries>
           </manifest>
           EOF
 
@@ -842,6 +847,7 @@ jobs:
                   web.addJavascriptInterface(new AlertIf(), "ANVAlert");
                   web.addJavascriptInterface(new ContactsIf(), "ANVContacts");
                   web.addJavascriptInterface(new BackupIf(), "ANVBackup");
+                  web.addJavascriptInterface(new AppsIf(), "ANVApps");
 
                   web.setWebViewClient(new WebViewClient() {
                       @Override
@@ -1537,6 +1543,14 @@ jobs:
               }
 
               private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_SHORT).show(); }
+
+              /* ANVApps: phone me koi app hai ya nahi (abhi WhatsApp / WhatsApp Business, manifest <queries>) */
+              public class AppsIf {
+                  @JavascriptInterface
+                  public boolean has(String pkg) {
+                      try { getPackageManager().getPackageInfo(pkg, 0); return true; } catch (Exception e) { return false; }
+                  }
+              }
 
               /* ANVBackup: page ka backup JSON rakho, har raat 12 baje Download/<folder> me file (BackupAlarm) */
               public class BackupIf {
