@@ -106,6 +106,7 @@ jobs:
                       print("Manifest fail:", e)
 
           icon_src = None
+          maskable = False
           if manifest:
               n = manifest.get("name") or manifest.get("short_name")
               if n:
@@ -119,7 +120,14 @@ jobs:
                   orient = "landscape"
 
               best, area = None, -1
-              for ic in (manifest.get("icons") or []):
+              icons = manifest.get("icons") or []
+              # "maskable" icon ho to wahi lo (Android adaptive icon poora bharta hai)
+              mk = [ic for ic in icons if ic.get("src") and "maskable" in str(ic.get("purpose", "")).lower()
+                    and "svg" not in str(ic.get("type", "")).lower()]
+              if mk:
+                  icons = mk
+                  maskable = True
+              for ic in icons:
                   src = ic.get("src")
                   if not src:
                       continue
@@ -188,6 +196,7 @@ jobs:
               "ORIENT": orient,
               "EXT": "true",
               "HAS_ICON": "yes" if icon else "no",
+              "MASKABLE": "yes" if (icon and maskable) else "no",
           }
           with open(os.environ["GITHUB_ENV"], "a") as f:
               for k, v in out.items():
@@ -1758,6 +1767,7 @@ jobs:
           if [ "$HAS_ICON" = "yes" ] && [ -f /tmp/src_icon ]; then
             if convert "/tmp/src_icon[0]" -resize 512x512 /tmp/base.png > /dev/null 2>&1; then
               SRC=/tmp/base.png
+              SITE_ICON=yes
               echo "Site ka apna icon use ho raha hai"
             fi
           fi
@@ -1789,6 +1799,8 @@ jobs:
             D=${pair%%:*}
             S=${pair##*:}
             I=$((S * 60 / 100))
+            # maskable icon: poora 108dp layer bharo (launcher khud shape kaatta hai)
+            if [ "$MASKABLE" = "yes" ] && [ "${SITE_ICON:-}" = "yes" ]; then I=$S; fi
             mkdir -p "android/app/src/main/res/mipmap-$D"
             convert "$SRC" -background none -resize "${I}x${I}" \
               -gravity center -extent "${S}x${S}" \

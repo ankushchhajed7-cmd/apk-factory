@@ -3,6 +3,7 @@
 GitHub Pages / PWA URL → signed WebView APK (GitHub Actions). Files: `.github/workflows/build-apk.yml`, `config.json`, `keystore.jks`.
 
 ## Version history
+- **2026-12-24 — Maskable icon support**: manifest me `purpose: maskable` wala PNG icon ho to wahi liya jaata hai aur Android adaptive icon ka foreground poora (100%) bharta hai, launcher khud gol/squircle kaatta hai. Maskable na ho to pehle jaisa (60% beech me). Doosre apps par koi asar nahi.
 - **2026-12-24 — ANVContacts bridge** (उधार खाता ke liye, sab apps me available): `ANVContacts.pick()` phone ki contact list (ACTION_PICK, Phone.CONTENT_URI) kholta hai; chuna hua naam + number `window.onAnvContact({name,phone}, null)` se page ko milta hai (cancel → `(null,'cancel')`). READ_CONTACTS permission nahi chahiye (picker sirf chuna hua contact deta hai). WebView me web Contact Picker API nahi chalti, isliye ye bridge.
 - **2026-11-26 — MODIFY_AUDIO_SETTINGS add**: WebView me getUserMedia mic ke liye RECORD_AUDIO ke saath ye bhi zaroori hai, warna "NotReadableError: Could not start audio source" (VOICE RATE me "माइक नहीं खुला"). Normal permission hai, popup nahi aata.
 - **2026-11-26 — Mic runtime permission fix** (VOICE RATE ke liye, sab apps me): web page `getUserMedia` se mic/camera maange to APK pehle Android runtime permission (RECORD_AUDIO / CAMERA) maangta hai, phir WebView ko grant karta hai. Pehle sirf WebView grant hota tha, Android permission kabhi nahi maangi jaati thi → mic "NotAllowed". Mana karne par toast.
