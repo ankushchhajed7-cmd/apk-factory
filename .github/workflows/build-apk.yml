@@ -352,6 +352,16 @@ jobs:
                       android:foregroundServiceType="location" />
 
                   <receiver
+                      android:name=".DailyAlarm"
+                      android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                          <action android:name="com.anv.webapk.DAILY_NOTIFY" />
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver
                       android:name=".BackupAlarm"
                       android:exported="false">
                       <intent-filter>
@@ -854,6 +864,7 @@ jobs:
                   web.addJavascriptInterface(new ContactsIf(), "ANVContacts");
                   web.addJavascriptInterface(new BackupIf(), "ANVBackup");
                   web.addJavascriptInterface(new AppsIf(), "ANVApps");
+                  web.addJavascriptInterface(new DailyIf(), "ANVDaily");
                   web.addJavascriptInterface(new ShareIf(), "ANVShare");
 
                   web.setWebViewClient(new WebViewClient() {
@@ -1551,6 +1562,24 @@ jobs:
 
               private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_SHORT).show(); }
 
+              /* ANVDaily: roz tay samay par notification (DailyAlarm) */
+              public class DailyIf {
+                  @JavascriptInterface
+                  public boolean available() { return true; }
+
+                  @JavascriptInterface
+                  public boolean set(boolean on, int hour, int minute, int count, String title, String body, String url) {
+                      try { DailyAlarm.set(getApplicationContext(), on, hour, minute, count, title, body, url); return true; }
+                      catch (Exception e) { return false; }
+                  }
+
+                  @JavascriptInterface
+                  public void testNow() { try { DailyAlarm.show(getApplicationContext()); } catch (Exception ignored) { } }
+
+                  @JavascriptInterface
+                  public long next() { return DailyAlarm.prefs(getApplicationContext()).getLong("next", 0); }
+              }
+
               /* ANVApps: phone me koi app hai ya nahi (abhi WhatsApp / WhatsApp Business, manifest <queries>) */
               public class AppsIf {
                   @JavascriptInterface
@@ -1875,6 +1904,152 @@ jobs:
               public IBinder onBind(Intent intent) { return null; }
           }
           EOF
+          cat > android/app/src/main/java/com/anv/webapk/DailyAlarm.java << 'EOF'
+          package com.anv.webapk;
+
+          /* ANVDaily: page roz ki notification ka text deta hai (ANVDaily.set); har din tay samay par
+             (app band ho tab bhi) notification aati hai. Dabane par page ka diya link (jaise WhatsApp) khulta hai,
+             warna app. count 0 ho to notification nahi. Phone restart ke baad alarm wapas. */
+
+          import android.app.AlarmManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+
+          import java.util.Calendar;
+
+          public class DailyAlarm extends BroadcastReceiver {
+              static final String ACT = "com.anv.webapk.DAILY_NOTIFY";
+              static final String PREF = "anv_daily";
+              static final String CH = "anv_daily";
+
+              static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREF, Context.MODE_PRIVATE); }
+
+              static void set(Context c, boolean on, int hour, int minute, int count, String title, String body, String url) {
+                  prefs(c).edit().putBoolean("on", on)
+                          .putInt("h", Math.max(0, Math.min(23, hour))).putInt("m", Math.max(0, Math.min(59, minute)))
+                          .putInt("count", count).putString("title", title == null ? "" : title)
+                          .putString("body", body == null ? "" : body).putString("url", url == null ? "" : url).apply();
+                  if (on) schedule(c); else cancel(c);
+              }
+
+              static PendingIntent pi(Context c) {
+                  Intent i = new Intent(c, DailyAlarm.class).setAction(ACT);
+                  int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= 23) fl |= PendingIntent.FLAG_IMMUTABLE;
+                  return PendingIntent.getBroadcast(c, 4712, i, fl);
+              }
+
+              static long next(Context c) {
+                  SharedPreferences sp = prefs(c);
+                  Calendar k = Calendar.getInstance();
+                  k.set(Calendar.HOUR_OF_DAY, sp.getInt("h", 10));
+                  k.set(Calendar.MINUTE, sp.getInt("m", 0));
+                  k.set(Calendar.SECOND, 0);
+                  k.set(Calendar.MILLISECOND, 0);
+                  if (k.getTimeInMillis() <= System.currentTimeMillis() + 1000) k.add(Calendar.DAY_OF_YEAR, 1);
+                  return k.getTimeInMillis();
+              }
+
+              static void schedule(Context c) {
+                  try {
+                      if (!prefs(c).getBoolean("on", false)) return;
+                      AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                      if (am == null) return;
+                      long t = next(c);
+                      PendingIntent p = pi(c);
+                      boolean exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
+                      if (Build.VERSION.SDK_INT >= 23) {
+                          if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, p);
+                          else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, p);
+                      } else if (Build.VERSION.SDK_INT >= 19) am.setExact(AlarmManager.RTC_WAKEUP, t, p);
+                      else am.set(AlarmManager.RTC_WAKEUP, t, p);
+                      prefs(c).edit().putLong("next", t).apply();
+                  } catch (Exception ignored) { }
+              }
+
+              static void cancel(Context c) {
+                  try {
+                      AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                      if (am != null) am.cancel(pi(c));
+                  } catch (Exception ignored) { }
+              }
+
+              static boolean installed(Context c, String pkg) {
+                  if (pkg == null) return false;
+                  try { c.getPackageManager().getPackageInfo(pkg, 0); return true; } catch (Exception e) { return false; }
+              }
+
+              /* notification dabane par kya khule: page ka link (intent:// ya https), app na mile to fallback, warna app */
+              static Intent target(Context c, String url) {
+                  Intent app = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  if (url == null || url.length() == 0) return app;
+                  try {
+                      if (url.toLowerCase().startsWith("intent:")) {
+                          Intent it = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                          it.setComponent(null);
+                          it.setSelector(null);
+                          String pkg = it.getPackage();
+                          if (pkg != null && !installed(c, pkg)) {
+                              String fb = it.getStringExtra("browser_fallback_url");
+                              if (fb == null || fb.length() == 0) return app;
+                              it = new Intent(Intent.ACTION_VIEW, Uri.parse(fb));
+                          }
+                          it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          return it;
+                      }
+                      return new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  } catch (Exception e) { return app; }
+              }
+
+              static void show(Context c) {
+                  SharedPreferences sp = prefs(c);
+                  if (sp.getInt("count", 0) <= 0) return;
+                  if (Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return;
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm == null) return;
+                  if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CH) == null) {
+                      NotificationChannel ch = new NotificationChannel(CH, "Daily list", NotificationManager.IMPORTANCE_HIGH);
+                      ch.enableVibration(true);
+                      nm.createNotificationChannel(ch);
+                  }
+                  int pf = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= 23) pf |= PendingIntent.FLAG_IMMUTABLE;
+                  PendingIntent main = PendingIntent.getActivity(c, 4713, target(c, sp.getString("url", "")), pf);
+                  PendingIntent app = PendingIntent.getActivity(c, 4714, target(c, ""), pf);
+                  String body = sp.getString("body", "");
+                  Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, CH) : new Notification.Builder(c);
+                  b.setContentTitle(sp.getString("title", "")).setContentText(body)
+                   .setStyle(new Notification.BigTextStyle().bigText(body))
+                   .setSmallIcon(android.R.drawable.ic_dialog_info)
+                   .setContentIntent(main).setAutoCancel(true);
+                  if (sp.getString("url", "").length() > 0) {
+                      b.addAction(new Notification.Action.Builder(0, "💬 WhatsApp", main).build());
+                      b.addAction(new Notification.Action.Builder(0, "📒 Open app", app).build());
+                  }
+                  if (Build.VERSION.SDK_INT < 26) { b.setPriority(Notification.PRIORITY_HIGH); b.setDefaults(Notification.DEFAULT_ALL); }
+                  nm.notify(4715, b.build());
+                  sp.edit().putLong("lastShown", System.currentTimeMillis()).apply();
+              }
+
+              @Override
+              public void onReceive(Context c, Intent in) {
+                  String a = in == null ? null : in.getAction();
+                  if (ACT.equals(a)) { try { show(c); } catch (Exception ignored) { } }
+                  schedule(c);
+              }
+          }
+          EOF
+
+
           cat > android/app/src/main/java/com/anv/webapk/BackupAlarm.java << 'EOF'
           package com.anv.webapk;
 
